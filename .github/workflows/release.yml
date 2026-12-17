@@ -1,0 +1,36 @@
+# Publishes a new download whenever the number in VERSION changes on main.
+name: Release
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: macos-15
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Refuse to publish if any PDF is in the repository
+        run: test -z "$(git ls-files | grep -i '\.pdf$')"
+      - name: See whether this version is already released
+        id: check
+        run: |
+          echo "version=$(cat VERSION)" >> "$GITHUB_OUTPUT"
+          if gh release view "v$(cat VERSION)" >/dev/null 2>&1; then echo "done=yes" >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/setup-python@v5
+        if: steps.check.outputs.done != 'yes'
+        with:
+          python-version: "3.12"
+      - name: Build the app
+        if: steps.check.outputs.done != 'yes'
+        run: |
+          PYTHON="$(which python3)" zsh build.sh
+          ditto -c -k --keepParent "Hydra Currency Converter.app" Hydra-Currency-Converter.zip
+      - name: Publish the release
+        if: steps.check.outputs.done != 'yes'
+        run: |
+          gh release create "v${{ steps.check.outputs.version }}" Hydra-Currency-Converter.zip \
+            --title "Version ${{ steps.check.outputs.version }}" --generate-notes

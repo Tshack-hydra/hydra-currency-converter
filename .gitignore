@@ -1,0 +1,18 @@
+# Nothing is uploaded unless it is named here, so quotes and PDFs can't slip in.
+*
+!.gitignore
+!README.md
+!LICENSE
+!VERSION
+!build.sh
+!app/
+!app/main.swift
+!app/icon.swift
+!engine/
+!engine/stamp.py
+!brand/
+!brand/hydra-logo.png
+!brand/nimbus-sans.woff2
+!.github/
+!.github/workflows/
+!.github/workflows/release.yml
