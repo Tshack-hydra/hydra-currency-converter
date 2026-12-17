@@ -9,6 +9,10 @@ Quotes are read and changed on your Mac. They are never uploaded anywhere.
 1. Open the [latest release](https://github.com/Tshack-hydra/hydra-currency-converter/releases/latest) and download `Hydra-Currency-Converter.zip`.
 2. Unzip it and drag the app into Applications.
 3. The first time, macOS will block it because it isn't signed by Apple. Open **System Settings → Privacy & Security**, scroll down and press **Open Anyway**.
+   If that button is missing, run this in Terminal, then open the app:
+
+       xattr -dr com.apple.quarantine "/Applications/Hydra Currency Converter.app"
+
 
 Needs an Apple Silicon Mac (M1 or newer) on macOS 14 or later.
 

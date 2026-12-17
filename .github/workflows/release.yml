@@ -33,4 +33,4 @@ jobs:
         if: steps.check.outputs.done != 'yes'
         run: |
           gh release create "v${{ steps.check.outputs.version }}" Hydra-Currency-Converter.zip \
-            --title "Version ${{ steps.check.outputs.version }}" --generate-notes
+            --title "Version ${{ steps.check.outputs.version }}" --notes "Download Hydra-Currency-Converter.zip. Older copies can update from inside the app."
