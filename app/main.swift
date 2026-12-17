@@ -109,6 +109,9 @@ func fetchRate(from: String, to: String) async throws -> Rate {
 final class Model: ObservableObject {
     static let shared = Model()
 
+    @Published var update: Release?        // set when a newer version is out
+    @Published var updating = false
+    @Published var updateProblem: String?
     @Published var input: URL?
     @Published var original: PDFDocument?
     @Published var preview: PDFDocument?   // the new version; nil until it is ready
@@ -264,6 +267,20 @@ final class Model: ObservableObject {
                 } else {
                     self.error = result["error"] as? String ?? "The PDF could not be converted."
                 }
+            }
+        }
+    }
+
+    func installUpdate(_ release: Release) {
+        updating = true
+        updateProblem = nil
+        Task {
+            do {
+                try await Task.detached { try await install(release) }.value
+                relaunch()
+            } catch {
+                updating = false
+                updateProblem = error.localizedDescription
             }
         }
     }
@@ -433,10 +450,14 @@ extension View {
 let updateRepo = "Tshack-hydra/hydra-currency-converter"
 let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
 
-/// Asks GitHub for the latest release and offers it if it is newer than this copy.
-/// Nothing about the quotes is sent. It stays quiet if GitHub can't be reached.
-@MainActor
-func checkForUpdate() async {
+struct Release {
+    let version: String
+    let download: URL
+}
+
+/// Asks GitHub for the latest release and returns it if it is newer than this
+/// copy. Nothing about the quotes is sent. Quiet if GitHub can't be reached.
+func newerRelease() async -> Release? {
     var request = URLRequest(url: URL(string: "https://api.github.com/repos/\(updateRepo)/releases/latest")!)
     request.cachePolicy = .reloadIgnoringLocalCacheData
     request.timeoutInterval = 10
@@ -444,19 +465,114 @@ func checkForUpdate() async {
     guard let (data, response) = try? await URLSession.shared.data(for: request),
           (response as? HTTPURLResponse)?.statusCode == 200,
           let release = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-          let tag = release["tag_name"] as? String
-    else { return }
-    let latest = tag.hasPrefix("v") ? String(tag.dropFirst()) : tag
-    guard latest.compare(appVersion, options: .numeric) == .orderedDescending else { return }
+          let tag = release["tag_name"] as? String,
+          let assets = release["assets"] as? [[String: Any]],
+          let address = assets.compactMap({ $0["browser_download_url"] as? String })
+              .first(where: { $0.hasSuffix(".zip") }),
+          // Only ever install from this project's own releases.
+          address.hasPrefix("https://github.com/\(updateRepo)/releases/download/"),
+          let download = URL(string: address)
+    else { return nil }
+    let version = tag.hasPrefix("v") ? String(tag.dropFirst()) : tag
+    guard version.compare(appVersion, options: .numeric) == .orderedDescending else { return nil }
+    return Release(version: version, download: download)
+}
 
-    let alert = NSAlert()
-    alert.messageText = "Update available"
-    alert.informativeText = "Version \(latest) of Hydra Currency Converter is out. You have \(appVersion)."
-    alert.addButton(withTitle: "Download Update")
-    alert.addButton(withTitle: "Later")
-    // Only ever open a page on the project's own GitHub releases.
-    let page = URL(string: "https://github.com/\(updateRepo)/releases/latest")!
-    if alert.runModal() == .alertFirstButtonReturn { NSWorkspace.shared.open(page) }
+struct UpdateError: LocalizedError {
+    let errorDescription: String?
+    init(_ message: String) { errorDescription = message }
+}
+
+func run(_ tool: String, _ arguments: [String]) throws {
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: tool)
+    process.arguments = arguments
+    try process.run()
+    process.waitUntilExit()
+    if process.terminationStatus != 0 { throw UpdateError("The download was damaged.") }
+}
+
+/// Downloads a release, swaps it in where this app is, removes the old copy
+/// and opens the new one. The old copy is put back if anything fails.
+func install(_ release: Release) async throws {
+    let files = FileManager.default
+    let current = Bundle.main.bundleURL
+    let folder = current.deletingLastPathComponent()
+    if current.path.contains("/AppTranslocation/") || !files.isWritableFile(atPath: folder.path) {
+        throw UpdateError("Move the app into your Applications folder, open it from there, then update.")
+    }
+    let (archive, response) = try await URLSession.shared.download(from: release.download)
+    guard (response as? HTTPURLResponse)?.statusCode == 200 else {
+        throw UpdateError("The new version couldn't be downloaded.")
+    }
+    let work = try files.url(for: .itemReplacementDirectory, in: .userDomainMask,
+                             appropriateFor: current, create: true)
+    defer { try? files.removeItem(at: work) }
+    try run("/usr/bin/ditto", ["-x", "-k", archive.path, work.path])
+
+    let fresh = work.appendingPathComponent("Hydra Currency Converter.app")
+    // Check it is this app, complete, and actually the newer version.
+    try run("/usr/bin/codesign", ["--verify", "--deep", "--strict", fresh.path])
+    let info = NSDictionary(contentsOf: fresh.appendingPathComponent("Contents/Info.plist"))
+    guard info?["CFBundleIdentifier"] as? String == Bundle.main.bundleIdentifier,
+          info?["CFBundleShortVersionString"] as? String == release.version
+    else { throw UpdateError("The download wasn't the expected app.") }
+
+    let old = work.appendingPathComponent("old.app")
+    try files.moveItem(at: current, to: old)
+    do {
+        try files.moveItem(at: fresh, to: current)
+    } catch {
+        try? files.moveItem(at: old, to: current)
+        throw error
+    }
+}
+
+/// Opens the app again once this copy has quit.
+@MainActor
+func relaunch() {
+    let waiter = Process()
+    waiter.executableURL = URL(fileURLWithPath: "/bin/sh")
+    waiter.arguments = ["-c", "while kill -0 \"$1\" 2>/dev/null; do sleep 0.2; done; open \"$2\"",
+                        "relaunch", String(ProcessInfo.processInfo.processIdentifier),
+                        Bundle.main.bundlePath]
+    try? waiter.run()
+    NSApp.terminate(nil)
+}
+
+/// The update pop-up, drawn inside the window.
+struct UpdateCard: View {
+    @ObservedObject var model: Model
+    let release: Release
+
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.45).ignoresSafeArea()
+            VStack(spacing: 12) {
+                Image(nsImage: Theme.logo).resizable().scaledToFit().frame(height: 22)
+                    .foregroundStyle(Theme.ink)
+                Text("Update available").font(.system(size: 20, weight: .bold))
+                Text("Version \(release.version) is out. You have \(appVersion).")
+                    .font(.system(size: 13)).foregroundStyle(.secondary)
+                if let problem = model.updateProblem {
+                    Text(problem).font(.system(size: 13)).foregroundStyle(.red)
+                        .multilineTextAlignment(.center)
+                }
+                if model.updating {
+                    ProgressView("Downloading and installing…").padding(.top, 4)
+                } else {
+                    HStack(spacing: 10) {
+                        Button("Later") { model.update = nil }.buttonStyle(Pill(quiet: true))
+                        Button("Download Update") { model.installUpdate(release) }.buttonStyle(Pill())
+                    }.padding(.top, 4)
+                }
+            }
+            .padding(24)
+            .frame(width: 360)
+            .card(18)
+            .shadow(radius: 24)
+        }
+    }
 }
 
 struct ContentView: View {
@@ -498,7 +614,10 @@ struct ContentView: View {
                 .padding(.leading, 16)
                 .padding(.top, 6)
         }
-        .task { await checkForUpdate() }
+        .overlay {
+            if let release = model.update { UpdateCard(model: model, release: release) }
+        }
+        .task { model.update = await newerRelease() }
         .frame(minWidth: 1000, minHeight: 720)
         .background(Theme.bg.ignoresSafeArea())
         .onDrop(of: [.fileURL], isTargeted: $model.dropping) { providers in

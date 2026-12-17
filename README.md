@@ -12,7 +12,8 @@ Quotes are read and changed on your Mac. They are never uploaded anywhere.
 
 Needs an Apple Silicon Mac (M1 or newer) on macOS 14 or later.
 
-The app checks for a newer version each time it opens and offers to take you to the download.
+The app checks for a newer version each time it opens. **Download Update** installs it,
+removes the old copy and reopens the app.
 
 ## Publishing an update
 
